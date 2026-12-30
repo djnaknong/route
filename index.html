@@ -203,8 +203,25 @@ hr.div { border:none; border-top:1px solid var(--border); margin:16px 0; display
 #map-placeholder { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; background:var(--bg); color:var(--muted); font-size:13px; }
 #map-placeholder .ico { font-size:40px; opacity:.4; }
 
+#mview-bar { display:none; position:fixed; left:0; right:0; bottom:0; height:48px; z-index:60; background:var(--panel); border-top:1px solid var(--border); }
+.mview-btn { flex:1; border:none; background:transparent; color:var(--muted); font-family:'Noto Sans KR',sans-serif; font-size:13px; font-weight:700; cursor:pointer; border-top:2px solid transparent; }
+.mview-btn.on { color:var(--text); border-top-color:var(--accent); }
+@media print { #mview-bar { display:none !important; } }
+
+/* v12: 입력 단계에서는 지도를 숨기고, 계산 결과가 있을 때만 표시 */
+body.input-only #map-wrap { display:none; }
+body.input-only { justify-content:center; }
+body.input-only .panel { width:560px; max-width:100%; border-left:1px solid var(--border); }
+
 @media (max-width:700px) {
   body { flex-direction:column; overflow:auto; }
+  body.input-only .panel { width:100%; border-left:none; min-height:100vh; }
+  /* v13: 결과 화면은 목록/지도를 전체 화면으로 전환해서 봄 */
+  body:not(.input-only) { overflow:hidden; }
+  body:not(.input-only) .panel { position:relative; z-index:1; height:calc(100vh - 48px); height:calc(100dvh - 48px); flex:none; }
+  body:not(.input-only) #map-wrap { position:fixed; left:0; right:0; top:0; bottom:48px; height:auto; z-index:0; visibility:hidden; }
+  body.m-map:not(.input-only) #map-wrap { visibility:visible; z-index:50; }
+  body:not(.input-only):not(.print-preview-mode) #mview-bar { display:flex; }
   .panel { width:100%; min-width:0; height:auto; }
   #map-wrap { height:55vh; flex:none; }
 }
@@ -347,7 +364,7 @@ body.print-preview-mode #leaflet-print-map {
 }
 </style>
 </head>
-<body>
+<body class="input-only">
 
 <div id="print-toolbar">
   <div class="print-tb-msg">
@@ -492,6 +509,11 @@ body.print-preview-mode #leaflet-print-map {
   </div>
 </div>
 
+<div id="mview-bar">
+  <button class="mview-btn on" id="mv-list" onclick="setMobileView('list')">📋 목록</button>
+  <button class="mview-btn"    id="mv-map"  onclick="setMobileView('map')">🗺 지도</button>
+</div>
+
 <div id="print-area"></div>
 <div id="print-map-page"></div>
 
@@ -525,6 +547,8 @@ function resetAll() {
   document.getElementById('statsRow').innerHTML = '';
   document.getElementById('stopList').innerHTML = '';
   clearMap();
+  window._lastStops = [];
+  hideMap();
   switchDestTab('single');
 }
 
@@ -590,6 +614,15 @@ function loadHistory(h) {
   if (!confirm('이 경로를 불러오시겠습니까? 현재 입력 내용이 초기화됩니다.')) return;
   document.getElementById('start').value = h.startName;
   document.getElementById('destList').innerHTML = '';
+  // v13: 이전 계산 결과·지도를 지워 입력과 결과가 어긋나지 않게 함
+  document.getElementById('resultSec').style.display = 'none';
+  document.getElementById('divider').style.display = 'none';
+  document.getElementById('errBox').style.display = 'none';
+  document.getElementById('statsRow').innerHTML = '';
+  document.getElementById('stopList').innerHTML = '';
+  clearMap();
+  window._lastStops = [];
+  hideMap();
   (h.destInputs || h.stops.map(s => s.label ? `${s.name} : ${s.label}` : s.name))
     .forEach(v => addDest(v));
   setMode(h.mode || 'rtn');
@@ -613,17 +646,43 @@ function clearAllHistory() {
 }
 
 window.onload = function() {
-  document.getElementById('map-placeholder').style.display = 'none';
-  map = new Tmapv2.Map('map', {
-    center: new Tmapv2.LatLng(36.5, 127.5),
-    width: '100%', height: '100%', zoom: 7
-  });
-  updateZoomLv();
   initGeolocation();
 };
 
+// v12: 지도는 계산을 시작할 때 처음 만들고, 결과가 없으면 숨긴다
+function showMap() {
+  document.body.classList.remove('input-only');
+  document.getElementById('map-placeholder').style.display = 'none';
+  if (!map) {
+    if (typeof Tmapv2 === 'undefined') throw new Error('지도 라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인한 뒤 새로고침해주세요.');
+    map = new Tmapv2.Map('map', {
+      center: new Tmapv2.LatLng(36.5, 127.5),
+      width: '100%', height: '100%', zoom: 7
+    });
+  } else {
+    try {
+      const el = document.getElementById('map');
+      if (typeof map.resize === 'function') map.resize(el.offsetWidth, el.offsetHeight);
+    } catch(e) {}
+  }
+  updateZoomLv();
+}
+function hideMap() {
+  document.body.classList.add('input-only');
+  setMobileView('list');
+}
+// v13: 휴대폰 결과 화면에서 목록 ↔ 지도 전환 (PC에서는 영향 없음)
+function isMobileView() { return window.matchMedia('(max-width:700px)').matches; }
+function setMobileView(v) {
+  const isMap = v === 'map';
+  document.body.classList.toggle('m-map', isMap);
+  document.getElementById('mv-list').classList.toggle('on', !isMap);
+  document.getElementById('mv-map').classList.toggle('on', isMap);
+}
+
 function focusStop(s, el) {
   if (!map || s.lat == null) return;
+  if (isMobileView()) setMobileView('map');   // 휴대폰: 방문지를 누르면 지도로 전환
   map.setCenter(new Tmapv2.LatLng(s.lat, s.lon));
   map.setZoom(16);
   updateZoomLv();
@@ -961,7 +1020,7 @@ function useCurrentLocation() {
 
   navigator.geolocation.getCurrentPosition(async pos => {
     _currentPos = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-    const key = 'djiIRQpCIm7AMOuUoRqzf6MCLqEXje70aMC9naHa';
+    const key = APP_KEY;
     try {
       const r = await fetch(
         `https://apis.openapi.sk.com/tmap/geo/reversegeocoding?version=1&lat=${_currentPos.lat}&lon=${_currentPos.lon}&coordType=WGS84GEO&addressType=A04`,
@@ -1063,7 +1122,7 @@ function haversine(lat1, lon1, lat2, lon2) {
 }
 
 async function searchPOI(q, container, onPick, extraKey) {
-  const key = 'djiIRQpCIm7AMOuUoRqzf6MCLqEXje70aMC9naHa';
+  const key = APP_KEY;
   try {
     const geoParams = _currentPos
       ? `&centerLat=${_currentPos.lat}&centerLon=${_currentPos.lon}`
@@ -1596,7 +1655,41 @@ function looksLikeAddress(v) {
     || /[가-힣]{4,}[로길]\s*$/.test(v);  // 4글자 이상 도로명으로 끝나는 경우만 ("이화여대길" 등, 2~3글자 목장명 오탐 방지)
 }
 
+/* v13: 주소 → 좌표 결과를 이 기기에 저장해 두고 재사용 (목장·즐겨찾기 등 같은 주소는 Tmap 재호출 없음)
+   - 주소 형태로 검색한 것만 저장 (장소명 검색은 현재 위치에 따라 결과가 달라지므로 저장하지 않음)
+   - 180일 지나면 다시 조회, 최대 600건 */
+const GEO_CACHE_KEY = 'geoCacheV1';
+const GEO_CACHE_DAYS = 180;
+let _geoCache = {};
+try { _geoCache = JSON.parse(localStorage.getItem(GEO_CACHE_KEY) || '{}') || {}; } catch(e) { _geoCache = {}; }
+function geoCacheGet(addr) {
+  const c = _geoCache[addrKey(addr)];
+  if (!c || !c.lat || !c.lon) return null;
+  if (Date.now() - (c.t || 0) > GEO_CACHE_DAYS * 86400000) return null;
+  return { lat: c.lat, lon: c.lon, fullAddr: c.a || addr, poiName: null, _cached: true };
+}
+function geoCachePut(addr, g) {
+  if (!g || !g.lat || !g.lon) return;
+  _geoCache[addrKey(addr)] = { lat: g.lat, lon: g.lon, a: g.fullAddr || addr, t: Date.now() };
+  const keys = Object.keys(_geoCache);
+  if (keys.length > 600) {
+    keys.sort((x, y) => (_geoCache[x].t || 0) - (_geoCache[y].t || 0))
+        .slice(0, keys.length - 600).forEach(k => delete _geoCache[k]);
+  }
+  try { localStorage.setItem(GEO_CACHE_KEY, JSON.stringify(_geoCache)); } catch(e) {}
+}
 async function geocode(addr, key) {
+  if (looksLikeAddress(addr)) {
+    const hit = geoCacheGet(addr);
+    if (hit) return hit;
+    const g = await geocodeRaw(addr, key);
+    geoCachePut(addr, g);
+    return g;
+  }
+  return geocodeRaw(addr, key);
+}
+
+async function geocodeRaw(addr, key) {
   let lat, lon, poiName = null;
   const isAddr = looksLikeAddress(addr);
 
@@ -2001,7 +2094,7 @@ function _extractOptimizedOrder(features, viaList, endGeo, destGeos) {
 }
 
 async function run() {
-  const key       = 'djiIRQpCIm7AMOuUoRqzf6MCLqEXje70aMC9naHa';
+  const key       = APP_KEY;
   const startAddr = document.getElementById('start').value.trim();
   document.querySelectorAll('#destList .dest-input').forEach(inp => attachFarmLabel(inp));
 
@@ -2019,6 +2112,7 @@ async function run() {
 
   try {
     clearMap();
+    hideMap();   // 계산이 끝나 결과가 나올 때까지 지도는 숨김
 
     sp(6, '출발지 검색 중…');
     const startGeo = await geocode(startAddr, key);
@@ -2103,7 +2197,7 @@ async function run() {
       g.name  = g.fullAddr || lines[i];
       g.label = labelTxt;
       destGeos.push(g);
-      await new Promise(r => setTimeout(r, 200));
+      if (!g._cached) await new Promise(r => setTimeout(r, 200));
     }
 
     sp(58, 'Tmap 경유지 최적화 중…');
@@ -2134,6 +2228,7 @@ async function run() {
     const features = result.features || [];
 
     sp(84, '지도에 경로 표시 중…');
+    showMap();
 
     const allCoords = [];
     features.forEach(f => { if (f.geometry?.type==='LineString') allCoords.push(...f.geometry.coordinates); });
@@ -2419,6 +2514,10 @@ async function run() {
     document.getElementById('divider').style.display = 'block';
     document.getElementById('resultSec').style.display = 'block';
     fitMapToStops(); 
+    setMobileView('list');
+    if (isMobileView()) {
+      document.getElementById('resultSec').scrollIntoView({ behavior:'smooth', block:'start' });
+    }
     sp(100, '완료!');
     setTimeout(() => { document.getElementById('progWrap').style.display='none'; }, 800);
 
@@ -2434,6 +2533,8 @@ async function run() {
     console.error(err);
     showErr(err.message || String(err));
     document.getElementById('progWrap').style.display = 'none';
+    clearMap();
+    hideMap();
   } finally {
     document.getElementById('runBtn').disabled = false;
   }
